@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { signInWithGoogle, signOut, updateMyProfile } from './authService.js';
+import { signInWithGoogle, signOut, updateMyProfile, verifyDob } from './authService.js';
 
 describe('authService', () => {
   it('initiates Google OAuth with account selector and callback URL', async () => {
@@ -63,5 +63,26 @@ describe('authService', () => {
       graduation_year: 2027,
     });
     expect(result.full_name).toBe('Aarav K');
+  });
+
+  it('invokes verify-dob Edge Function and surfaces safe server error', async () => {
+    const invokeOk = vi.fn().mockResolvedValue({ data: { verified: true }, error: null });
+    const okResult = await verifyDob('2006-05-14', { functions: { invoke: invokeOk } });
+    expect(invokeOk).toHaveBeenCalledWith('verify-dob', { body: { dob: '2006-05-14' } });
+    expect(okResult).toEqual({ verified: true });
+
+    const invokeErr = vi.fn().mockResolvedValue({
+      data: null,
+      error: {
+        message: 'Edge Function returned a non-2xx status code',
+        context: {
+          status: 403,
+          json: async () => ({ error: 'Date of birth could not be verified.' }),
+        },
+      },
+    });
+    await expect(verifyDob('2006-05-15', { functions: { invoke: invokeErr } })).rejects.toThrow(
+      /Date of birth could not be verified/i
+    );
   });
 });

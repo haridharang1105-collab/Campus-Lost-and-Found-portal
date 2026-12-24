@@ -4,6 +4,13 @@ import { AlertCircle, AlertTriangle, Loader2, Lock, ShieldCheck, X } from 'lucid
 import { useAuth } from '../hooks/useAuth.js';
 import { envConfig } from '../utils/env.js';
 import { AUTH_ERROR_CODES } from '../features/authentication/authErrors.js';
+import {
+  buildLocationPath,
+  clearAuthRedirect,
+  DEFAULT_AUTH_REDIRECT,
+  sanitizeRedirectPath,
+  saveAuthRedirect,
+} from '../features/authentication/redirectStorage.js';
 import { AuthLoadingScreen } from '../features/authentication/ProtectedRoute.jsx';
 
 function GoogleLogo() {
@@ -40,7 +47,17 @@ export default function LoginPage() {
     clearAuthError,
   } = useAuth();
   const location = useLocation();
-  const redirectTarget = location.state?.from?.pathname || '/dashboard';
+  const fromPath = buildLocationPath(location.state?.from);
+  const redirectTarget = sanitizeRedirectPath(fromPath, DEFAULT_AUTH_REDIRECT);
+
+  function handleGoogleSignIn() {
+    if (fromPath) {
+      saveAuthRedirect(fromPath);
+    } else {
+      clearAuthRedirect();
+    }
+    signInWithGoogle();
+  }
 
   useEffect(() => {
     document.title = `Sign In — ${envConfig.campusName} Lost & Found Portal`;
@@ -149,7 +166,7 @@ export default function LoginPage() {
           <div className="mt-6">
             <button
               type="button"
-              onClick={signInWithGoogle}
+              onClick={handleGoogleSignIn}
               disabled={!isSupabaseConfigured || isSigningIn}
               className="flex w-full items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
             >

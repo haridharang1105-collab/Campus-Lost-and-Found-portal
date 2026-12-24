@@ -1,7 +1,7 @@
 import { requireSupabase, supabase } from './supabaseClient.js';
 
 const SAFE_PROFILE_COLUMNS =
-  'id, email, full_name, avatar_url, role, status, department, graduation_year, created_at, updated_at';
+  'id, email, full_name, avatar_url, role, status, department, graduation_year, dob_verified_at, created_at, updated_at';
 
 /**
  * Initiates Google OAuth PKCE flow via Supabase Auth.
@@ -73,14 +73,14 @@ export async function getMyProfile(userId, client = supabase) {
 
 /**
  * Updates only user-editable profile fields.
- * Privileged fields (role, status, email, id) are stripped here AND blocked by PostgreSQL triggers.
+ * Privileged fields (role, status, email, id, dob_verified_at) are stripped here AND blocked by PostgreSQL triggers.
  */
 export async function updateMyProfile(userId, updates, client = supabase) {
   if (!userId) {
     throw new Error('User ID is required to update profile.');
   }
 
-  const forbiddenKeys = ['role', 'status', 'email', 'id', 'created_at'];
+  const forbiddenKeys = ['role', 'status', 'email', 'id', 'created_at', 'dob_verified_at'];
   const attemptedForbidden = forbiddenKeys.filter((key) =>
     Object.prototype.hasOwnProperty.call(updates || {}, key)
   );
@@ -115,6 +115,36 @@ export async function updateMyProfile(userId, updates, client = supabase) {
 
   if (error) {
     throw error;
+  }
+
+  return data;
+}
+
+/**
+ * Verifies the authenticated student's Date of Birth via the server-side Edge Function.
+ */
+export async function verifyDob(dob, client = supabase) {
+  const activeClient = client || requireSupabase();
+  const { data, error } = await activeClient.functions.invoke('verify-dob', {
+    body: { dob },
+  });
+
+  if (error) {
+    let message = error.message || 'Date of birth verification failed.';
+    let status = error.context?.status;
+    if (error.context && typeof error.context.json === 'function') {
+      try {
+        const payload = await error.context.json();
+        if (payload?.error) {
+          message = payload.error;
+        }
+      } catch {
+        // Keep fallback message when error body is not JSON
+      }
+    }
+    const err = new Error(message);
+    err.status = status;
+    throw err;
   }
 
   return data;

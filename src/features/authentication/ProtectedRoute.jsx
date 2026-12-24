@@ -17,8 +17,8 @@ export function AuthLoadingScreen({ message = 'Verifying your campus session...'
   );
 }
 
-export default function ProtectedRoute({ children }) {
-  const { isLoading, isAuthenticated, isSuspended, signOut, isSigningOut } = useAuth();
+export default function ProtectedRoute({ children, requireDobVerified = true }) {
+  const { isLoading, isAuthenticated, isDobVerified, isSuspended, signOut, isSigningOut } = useAuth();
   const location = useLocation();
 
   if (isLoading) {
@@ -53,6 +53,10 @@ export default function ProtectedRoute({ children }) {
         </div>
       </main>
     );
+  }
+
+  if (requireDobVerified && !isDobVerified) {
+    return <Navigate to="/verify-dob" state={{ from: location }} replace />;
   }
 
   return children;

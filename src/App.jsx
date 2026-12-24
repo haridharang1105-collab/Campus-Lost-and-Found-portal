@@ -4,6 +4,7 @@ import ProtectedRoute from './features/authentication/ProtectedRoute.jsx';
 import AdminRoute from './features/authentication/AdminRoute.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import AuthCallbackPage from './pages/AuthCallbackPage.jsx';
+import VerifyDobPage from './pages/VerifyDobPage.jsx';
 import DashboardPage from './pages/DashboardPage.jsx';
 import AdminPlaceholderPage from './admin/AdminPlaceholderPage.jsx';
 
@@ -12,6 +13,14 @@ export function AppRoutes() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/auth/callback" element={<AuthCallbackPage />} />
+      <Route
+        path="/verify-dob"
+        element={
+          <ProtectedRoute requireDobVerified={false}>
+            <VerifyDobPage />
+          </ProtectedRoute>
+        }
+      />
       <Route
         path="/dashboard"
         element={

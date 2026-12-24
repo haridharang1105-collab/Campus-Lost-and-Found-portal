@@ -33,13 +33,13 @@ $$;
 alter table public.allowed_domains enable row level security;
 
 revoke all on table public.allowed_domains from public, anon, authenticated;
-grant select on table public.allowed_domains to anon, authenticated, supabase_auth_admin, service_role;
+grant select on table public.allowed_domains to authenticated, supabase_auth_admin, service_role;
 
 drop policy if exists "allowed_domains_select_authenticated" on public.allowed_domains;
 create policy "allowed_domains_select_authenticated"
   on public.allowed_domains
   for select
-  to authenticated, anon
+  to authenticated
   using (is_active = true);
 
 -- 2. Harden set_updated_at search_path & privileges
@@ -191,6 +191,7 @@ begin
 
   if new.id is distinct from old.id
      or new.email is distinct from old.email
+     or new.avatar_url is distinct from old.avatar_url
      or new.role is distinct from old.role
      or new.status is distinct from old.status
      or new.created_at is distinct from old.created_at then

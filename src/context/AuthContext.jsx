@@ -6,6 +6,38 @@ import * as defaultAuthService from '../services/authService.js';
 
 export const AuthContext = createContext(null);
 
+/**
+ * Defense-in-depth check against server-controlled Supabase `app_metadata`.
+ * Never inspects `user_metadata` for authorization decisions.
+ */
+export function hasValidGoogleProvider(user) {
+  const appMeta = user?.app_metadata;
+  if (!appMeta || typeof appMeta !== 'object') {
+    return true;
+  }
+
+  const hasProvider = Object.prototype.hasOwnProperty.call(appMeta, 'provider');
+  const hasProviders = Array.isArray(appMeta.providers);
+  if (!hasProvider && !hasProviders) {
+    return true;
+  }
+
+  if (hasProvider && String(appMeta.provider || '').toLowerCase() !== 'google') {
+    return false;
+  }
+
+  if (hasProviders && !appMeta.providers.some((p) => String(p).toLowerCase() === 'google')) {
+    return false;
+  }
+
+  return true;
+}
+
+function getSessionFingerprint(nextSession) {
+  if (!nextSession?.user?.id) return null;
+  return `${nextSession.user.id}:${nextSession.access_token || 'session'}`;
+}
+
 export function AuthProvider({
   children,
   authService = defaultAuthService,
@@ -20,18 +52,44 @@ export function AuthProvider({
   const [isSigningOut, setIsSigningOut] = useState(false);
 
   const requestCounterRef = useRef(0);
+  const inFlightKeyRef = useRef(null);
+  const hydratedKeyRef = useRef(null);
+
+  const resetAuthState = useCallback((nextError = null, { preserveError = false } = {}) => {
+    inFlightKeyRef.current = null;
+    hydratedKeyRef.current = null;
+    setSession(null);
+    setUser(null);
+    setProfile(null);
+    if (!preserveError) {
+      setAuthError(nextError);
+    }
+    setStatus('unauthenticated');
+  }, []);
 
   const hydrateSession = useCallback(
-    async (nextSession) => {
-      const requestId = ++requestCounterRef.current;
-
+    async (nextSession, { source = 'manual' } = {}) => {
       if (!nextSession?.user) {
-        setSession(null);
-        setUser(null);
-        setProfile(null);
-        setStatus('unauthenticated');
+        requestCounterRef.current += 1;
+        // Preserve any OAuth callback error reported before initial getSession() settled
+        resetAuthState(null, { preserveError: true });
         return;
       }
+
+      const sessionKey = getSessionFingerprint(nextSession);
+
+      // Deduplicate overlapping or repeated hydration for the same session token
+      if (
+        sessionKey &&
+        (inFlightKeyRef.current === sessionKey ||
+          ((source === 'INITIAL_SESSION' || source === 'INIT' || source === 'SIGNED_IN') &&
+            hydratedKeyRef.current === sessionKey))
+      ) {
+        return;
+      }
+
+      const requestId = ++requestCounterRef.current;
+      inFlightKeyRef.current = sessionKey;
 
       const email = nextSession.user.email || '';
       if (!isAllowedCollegeEmail(email, config.allowedDomains, config.allowSubdomains)) {
@@ -41,13 +99,29 @@ export function AuthProvider({
           // Best-effort sign-out before clearing local state
         }
         if (requestId !== requestCounterRef.current) return;
-        setSession(null);
-        setUser(null);
-        setProfile(null);
-        setAuthError(
+        resetAuthState(
           classifyAuthError('Only college email accounts are permitted.', config.allowedDomains)
         );
-        setStatus('unauthenticated');
+        return;
+      }
+
+      const hasExplicitUnconfirmedEmail =
+        Object.prototype.hasOwnProperty.call(nextSession.user, 'email_confirmed_at') &&
+        !nextSession.user.email_confirmed_at;
+
+      if (!hasValidGoogleProvider(nextSession.user) || hasExplicitUnconfirmedEmail) {
+        try {
+          await authService.signOut();
+        } catch {
+          // Best-effort sign-out before clearing local state
+        }
+        if (requestId !== requestCounterRef.current) return;
+        resetAuthState({
+          code: AUTH_ERROR_CODES.AUTH_ERROR,
+          title: 'Verified Google login required',
+          message:
+            'Only confirmed college Google accounts are permitted to access this portal. Please sign in again with Google.',
+        });
         return;
       }
 
@@ -62,19 +136,17 @@ export function AuthProvider({
             // Best-effort cleanup
           }
           if (requestId !== requestCounterRef.current) return;
-          setSession(null);
-          setUser(null);
-          setProfile(null);
-          setAuthError({
+          resetAuthState({
             code: AUTH_ERROR_CODES.PROFILE_MISSING,
             title: 'Profile verification failed',
             message:
-              'Your student profile could not be verified. Please sign in again with your college Google account.',
+              'Your student profile could not be verified or access was revoked. Please sign in again with your college Google account.',
           });
-          setStatus('unauthenticated');
           return;
         }
 
+        inFlightKeyRef.current = null;
+        hydratedKeyRef.current = sessionKey;
         setSession(nextSession);
         setUser(nextSession.user);
         setProfile(fetchedProfile);
@@ -82,14 +154,10 @@ export function AuthProvider({
         setStatus('authenticated');
       } catch (err) {
         if (requestId !== requestCounterRef.current) return;
-        setSession(null);
-        setUser(null);
-        setProfile(null);
-        setAuthError(classifyAuthError(err, config.allowedDomains));
-        setStatus('unauthenticated');
+        resetAuthState(classifyAuthError(err, config.allowedDomains));
       }
     },
-    [authService, config.allowSubdomains, config.allowedDomains]
+    [authService, config.allowSubdomains, config.allowedDomains, resetAuthState]
   );
 
   useEffect(() => {
@@ -104,11 +172,10 @@ export function AuthProvider({
       try {
         const initialSession = await authService.getSession();
         if (!isMounted) return;
-        await hydrateSession(initialSession);
+        await hydrateSession(initialSession, { source: 'INIT' });
       } catch (err) {
         if (!isMounted) return;
-        setAuthError(classifyAuthError(err, config.allowedDomains));
-        setStatus('unauthenticated');
+        resetAuthState(classifyAuthError(err, config.allowedDomains));
       }
     }
 
@@ -118,10 +185,7 @@ export function AuthProvider({
       if (!isMounted) return;
       if (event === 'SIGNED_OUT') {
         requestCounterRef.current += 1;
-        setSession(null);
-        setUser(null);
-        setProfile(null);
-        setStatus('unauthenticated');
+        resetAuthState(null);
         return;
       }
 
@@ -131,7 +195,7 @@ export function AuthProvider({
         event === 'USER_UPDATED' ||
         event === 'INITIAL_SESSION'
       ) {
-        hydrateSession(nextSession);
+        hydrateSession(nextSession, { source: event });
       }
     });
 
@@ -139,7 +203,7 @@ export function AuthProvider({
       isMounted = false;
       unsubscribe();
     };
-  }, [authService, config.allowedDomains, config.isSupabaseConfigured, hydrateSession]);
+  }, [authService, config.allowedDomains, config.isSupabaseConfigured, hydrateSession, resetAuthState]);
 
   const signInWithGoogle = useCallback(async () => {
     if (!config.isSupabaseConfigured) {
@@ -164,17 +228,13 @@ export function AuthProvider({
         await authService.signOut();
       }
       requestCounterRef.current += 1;
-      setSession(null);
-      setUser(null);
-      setProfile(null);
-      setAuthError(null);
-      setStatus('unauthenticated');
+      resetAuthState(null);
     } catch (err) {
       setAuthError(classifyAuthError(err, config.allowedDomains));
     } finally {
       setIsSigningOut(false);
     }
-  }, [authService, config.allowedDomains, config.isSupabaseConfigured]);
+  }, [authService, config.allowedDomains, config.isSupabaseConfigured, resetAuthState]);
 
   const clearAuthError = useCallback(() => {
     setAuthError(null);
@@ -185,12 +245,29 @@ export function AuthProvider({
     setIsSigningIn(false);
   }, []);
 
+  const refreshProfile = useCallback(async () => {
+    if (!config.isSupabaseConfigured || !user?.id) {
+      return null;
+    }
+    const updatedProfile = await authService.getMyProfile(user.id);
+    if (!updatedProfile) {
+      return null;
+    }
+    setProfile(updatedProfile);
+    return updatedProfile;
+  }, [authService, config.isSupabaseConfigured, user]);
+
   const value = useMemo(
     () => ({
       status,
       isLoading: status === 'loading',
       isAuthenticated: status === 'authenticated' && Boolean(user) && Boolean(profile),
-      isAdmin: status === 'authenticated' && profile?.role === 'admin' && profile?.status === 'active',
+      isDobVerified: status === 'authenticated' && Boolean(profile?.dob_verified_at),
+      isAdmin:
+        status === 'authenticated' &&
+        profile?.role === 'admin' &&
+        profile?.status === 'active' &&
+        Boolean(profile?.dob_verified_at),
       isSuspended: status === 'authenticated' && profile?.status === 'suspended',
       isSupabaseConfigured: config.isSupabaseConfigured,
       session,
@@ -203,6 +280,7 @@ export function AuthProvider({
       signOut,
       clearAuthError,
       reportAuthError,
+      refreshProfile,
     }),
     [
       status,
@@ -217,6 +295,7 @@ export function AuthProvider({
       signOut,
       clearAuthError,
       reportAuthError,
+      refreshProfile,
     ]
   );
 

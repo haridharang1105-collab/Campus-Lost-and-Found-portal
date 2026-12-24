@@ -94,6 +94,27 @@ begin
   if v_accept is distinct from '{}'::jsonb then
     raise exception 'TEST FAILED [1j]: Expected before_user_created hook to accept normalized Google college email';
   end if;
+
+  -- 1k. Catalog privilege assertions for supabase_auth_admin (no SET ROLE required)
+  if pg_catalog.has_schema_privilege('supabase_auth_admin', 'public', 'USAGE') is distinct from true then
+    raise exception 'TEST FAILED [1k]: Expected supabase_auth_admin to have USAGE on schema public';
+  end if;
+
+  if pg_catalog.has_table_privilege('supabase_auth_admin', 'public.allowed_domains', 'SELECT') is distinct from true then
+    raise exception 'TEST FAILED [1k]: Expected supabase_auth_admin to have SELECT on public.allowed_domains';
+  end if;
+
+  if pg_catalog.has_function_privilege('supabase_auth_admin', 'public.is_allowed_college_email(text)', 'EXECUTE') is distinct from true then
+    raise exception 'TEST FAILED [1k]: Expected supabase_auth_admin to have EXECUTE on is_allowed_college_email(text)';
+  end if;
+
+  if pg_catalog.has_function_privilege('supabase_auth_admin', 'public.before_user_created(jsonb)', 'EXECUTE') is distinct from true then
+    raise exception 'TEST FAILED [1k]: Expected supabase_auth_admin to have EXECUTE on before_user_created(jsonb)';
+  end if;
+
+  if pg_catalog.has_table_privilege('supabase_auth_admin', 'public.profiles', 'SELECT') is distinct from false then
+    raise exception 'TEST FAILED [1k]: Expected supabase_auth_admin NOT to have SELECT on public.profiles';
+  end if;
 end;
 $$;
 
@@ -219,6 +240,80 @@ begin
   if not v_failed or v_err_msg not like '%permission denied for table allowed_domains%' then
     raise exception 'TEST FAILED [3c]: Expected anon INSERT on allowed_domains to be denied, got: %', coalesce(v_err_msg, '<none>');
   end if;
+
+  -- 3d. Anonymous user cannot SELECT from allowed_domains
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    perform count(*) from public.allowed_domains;
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or v_err_msg not like '%permission denied for table allowed_domains%' then
+    raise exception 'TEST FAILED [3d]: Expected anon SELECT on allowed_domains to be denied, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  -- 3e-3i. Anonymous user cannot execute protected helper or hook functions
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    perform public.is_admin();
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or v_err_msg not like '%permission denied for function is_admin%' then
+    raise exception 'TEST FAILED [3e]: Expected anon EXECUTE on is_admin() to be denied, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    perform public.is_active_college_user();
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or v_err_msg not like '%permission denied for function is_active_college_user%' then
+    raise exception 'TEST FAILED [3f]: Expected anon EXECUTE on is_active_college_user() to be denied, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    perform public.is_current_auth_identity_valid();
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or v_err_msg not like '%permission denied for function is_current_auth_identity_valid%' then
+    raise exception 'TEST FAILED [3g]: Expected anon EXECUTE on is_current_auth_identity_valid() to be denied, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    perform public.is_allowed_college_email('24ugcca00112@drngpasc.ac.in');
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or v_err_msg not like '%permission denied for function is_allowed_college_email%' then
+    raise exception 'TEST FAILED [3h]: Expected anon EXECUTE on is_allowed_college_email(text) to be denied, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    perform public.before_user_created('{}'::jsonb);
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or v_err_msg not like '%permission denied for function before_user_created%' then
+    raise exception 'TEST FAILED [3i]: Expected anon EXECUTE on before_user_created(jsonb) to be denied, got: %', coalesce(v_err_msg, '<none>');
+  end if;
 end;
 $$;
 
@@ -321,7 +416,67 @@ begin
     raise exception 'TEST FAILED [4f]: Expected email modification block, got: %', coalesce(v_err_msg, '<none>');
   end if;
 
-  -- 4g. Direct profile INSERT blocked (42501)
+  -- 4g. Protected avatar_url column modification blocked (42501)
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    update public.profiles set avatar_url = 'https://evil.example/avatar.png' where id = v_uid1;
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or (
+    v_err_msg not like '%permission denied for table profiles%'
+    and v_err_msg is distinct from 'Insufficient privileges to modify protected profile fields.'
+  ) then
+    raise exception 'TEST FAILED [4g]: Expected avatar_url modification block, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  -- 4h. Protected id column modification blocked (42501)
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    update public.profiles set id = gen_random_uuid() where id = v_uid1;
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or (
+    v_err_msg not like '%permission denied for table profiles%'
+    and v_err_msg is distinct from 'Insufficient privileges to modify protected profile fields.'
+  ) then
+    raise exception 'TEST FAILED [4h]: Expected id modification block, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  -- 4i. Protected created_at and updated_at column modifications blocked (42501)
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    update public.profiles set created_at = now() - interval '10 days' where id = v_uid1;
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or (
+    v_err_msg not like '%permission denied for table profiles%'
+    and v_err_msg is distinct from 'Insufficient privileges to modify protected profile fields.'
+  ) then
+    raise exception 'TEST FAILED [4i]: Expected created_at modification block, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    update public.profiles set updated_at = now() - interval '10 days' where id = v_uid1;
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or v_err_msg not like '%permission denied for table profiles%' then
+    raise exception 'TEST FAILED [4j]: Expected updated_at modification block, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  -- 4k. Direct profile INSERT blocked (42501)
   v_failed := false;
   v_err_msg := '';
   begin
@@ -332,10 +487,10 @@ begin
     v_failed := true;
   end;
   if not v_failed or v_err_msg not like '%permission denied for table profiles%' then
-    raise exception 'TEST FAILED [4g]: Expected direct INSERT denial, got: %', coalesce(v_err_msg, '<none>');
+    raise exception 'TEST FAILED [4k]: Expected direct INSERT denial, got: %', coalesce(v_err_msg, '<none>');
   end if;
 
-  -- 4h. Direct profile DELETE blocked (42501)
+  -- 4l. Direct profile DELETE blocked (42501)
   v_failed := false;
   v_err_msg := '';
   begin
@@ -345,10 +500,10 @@ begin
     v_failed := true;
   end;
   if not v_failed or v_err_msg not like '%permission denied for table profiles%' then
-    raise exception 'TEST FAILED [4h]: Expected direct DELETE denial, got: %', coalesce(v_err_msg, '<none>');
+    raise exception 'TEST FAILED [4l]: Expected direct DELETE denial, got: %', coalesce(v_err_msg, '<none>');
   end if;
 
-  -- 4i. TRUNCATE on profiles and allowed_domains blocked (42501)
+  -- 4m-4n. TRUNCATE on profiles and allowed_domains blocked (42501)
   v_failed := false;
   v_err_msg := '';
   begin
@@ -358,7 +513,32 @@ begin
     v_failed := true;
   end;
   if not v_failed or v_err_msg not like '%permission denied for table profiles%' then
-    raise exception 'TEST FAILED [4i]: Expected TRUNCATE denial on profiles, got: %', coalesce(v_err_msg, '<none>');
+    raise exception 'TEST FAILED [4m]: Expected TRUNCATE denial on profiles, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    truncate table public.allowed_domains;
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or v_err_msg not like '%permission denied for table allowed_domains%' then
+    raise exception 'TEST FAILED [4n]: Expected TRUNCATE denial on allowed_domains, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  -- 4o-4q. Authenticated user cannot INSERT, UPDATE, or DELETE allowed_domains (42501)
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    insert into public.allowed_domains (domain) values ('evil.com');
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or v_err_msg not like '%permission denied for table allowed_domains%' then
+    raise exception 'TEST FAILED [4o]: Expected allowed_domains INSERT denial, got: %', coalesce(v_err_msg, '<none>');
   end if;
 
   v_failed := false;
@@ -370,10 +550,22 @@ begin
     v_failed := true;
   end;
   if not v_failed or v_err_msg not like '%permission denied for table allowed_domains%' then
-    raise exception 'TEST FAILED [4j]: Expected allowed_domains UPDATE denial, got: %', coalesce(v_err_msg, '<none>');
+    raise exception 'TEST FAILED [4p]: Expected allowed_domains UPDATE denial, got: %', coalesce(v_err_msg, '<none>');
   end if;
 
-  -- 4k. Authenticated user cannot execute private Auth Hook (42501)
+  v_failed := false;
+  v_err_msg := '';
+  begin
+    delete from public.allowed_domains where domain = 'drngpasc.ac.in';
+  exception when insufficient_privilege then
+    get stacked diagnostics v_err_msg = message_text;
+    v_failed := true;
+  end;
+  if not v_failed or v_err_msg not like '%permission denied for table allowed_domains%' then
+    raise exception 'TEST FAILED [4q]: Expected allowed_domains DELETE denial, got: %', coalesce(v_err_msg, '<none>');
+  end if;
+
+  -- 4r. Authenticated user cannot execute private Auth Hook (42501)
   v_failed := false;
   v_err_msg := '';
   begin
@@ -383,7 +575,7 @@ begin
     v_failed := true;
   end;
   if not v_failed or v_err_msg not like '%permission denied for function before_user_created%' then
-    raise exception 'TEST FAILED [4k]: Expected before_user_created execute denial, got: %', coalesce(v_err_msg, '<none>');
+    raise exception 'TEST FAILED [4r]: Expected before_user_created execute denial, got: %', coalesce(v_err_msg, '<none>');
   end if;
 end;
 $$;
@@ -431,6 +623,61 @@ begin
   end if;
 end;
 $$;
+
+-- 6c. Verify suspended user (with valid Google identity) loses active/admin privileges
+--     while retaining intended read-only visibility of their own suspended profile row
+reset role;
+update public.profiles
+set status = 'suspended'
+where id = current_setting('test.uid1')::uuid;
+
+set local role authenticated;
+select set_config(
+  'request.jwt.claims',
+  jsonb_build_object('sub', current_setting('test.uid1'), 'role', 'authenticated')::text,
+  true
+);
+select set_config('request.jwt.claim.sub', current_setting('test.uid1'), true);
+
+do $$
+declare
+  v_uid1 uuid := current_setting('test.uid1')::uuid;
+  v_uid2 uuid := current_setting('test.uid2')::uuid;
+  v_count int;
+  v_status text;
+  v_updated_count int;
+begin
+  if public.is_active_college_user() is distinct from false then
+    raise exception 'TEST FAILED [6c]: Expected suspended user is_active_college_user() to return false';
+  end if;
+
+  if public.is_admin() is distinct from false then
+    raise exception 'TEST FAILED [6c]: Expected suspended admin is_admin() to return false';
+  end if;
+
+  select count(*) into v_count from public.profiles where id = v_uid2;
+  if v_count is distinct from 0 then
+    raise exception 'TEST FAILED [6c]: Expected suspended admin to see 0 other profiles, got %', v_count;
+  end if;
+
+  select count(*), min(status) into v_count, v_status from public.profiles where id = v_uid1;
+  if v_count is distinct from 1 or v_status is distinct from 'suspended' then
+    raise exception 'TEST FAILED [6c]: Expected suspended user to read own suspended profile row (count=%, status=%)', v_count, v_status;
+  end if;
+
+  update public.profiles set department = 'Blocked' where id = v_uid1;
+  get diagnostics v_updated_count = row_count;
+  if v_updated_count is distinct from 0 then
+    raise exception 'TEST FAILED [6c]: Expected suspended user profile update to affect 0 rows, got %', v_updated_count;
+  end if;
+end;
+$$;
+
+-- Restore uid1 status = 'active' so Section 7c verifies active -> suspended transition
+reset role;
+update public.profiles
+set status = 'active'
+where id = current_setting('test.uid1')::uuid;
 
 -- 7. Reset to postgres at TOP-LEVEL SQL and test auth.users UPDATE synchronization & revocation
 reset role;

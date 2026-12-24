@@ -11,6 +11,7 @@ function renderWithAuth(authValue, initialPath = '/protected') {
       <MemoryRouter initialEntries={[initialPath]}>
         <Routes>
           <Route path="/login" element={<div>Login Screen</div>} />
+          <Route path="/verify-dob" element={<div>Verify DOB Screen</div>} />
           <Route
             path="/protected"
             element={
@@ -39,6 +40,7 @@ describe('ProtectedRoute and AdminRoute', () => {
       {
         isLoading: true,
         isAuthenticated: false,
+        isDobVerified: false,
         isAdmin: false,
         isSuspended: false,
         signOut: vi.fn(),
@@ -56,6 +58,7 @@ describe('ProtectedRoute and AdminRoute', () => {
       {
         isLoading: false,
         isAuthenticated: false,
+        isDobVerified: false,
         isAdmin: false,
         isSuspended: false,
         signOut: vi.fn(),
@@ -73,6 +76,7 @@ describe('ProtectedRoute and AdminRoute', () => {
       {
         isLoading: false,
         isAuthenticated: true,
+        isDobVerified: true,
         isAdmin: false,
         isSuspended: true,
         signOut: vi.fn(),
@@ -90,6 +94,7 @@ describe('ProtectedRoute and AdminRoute', () => {
       {
         isLoading: false,
         isAuthenticated: true,
+        isDobVerified: true,
         isAdmin: false,
         isSuspended: false,
         signOut: vi.fn(),
@@ -107,6 +112,7 @@ describe('ProtectedRoute and AdminRoute', () => {
       {
         isLoading: false,
         isAuthenticated: true,
+        isDobVerified: true,
         isAdmin: true,
         isSuspended: false,
         signOut: vi.fn(),
@@ -116,5 +122,23 @@ describe('ProtectedRoute and AdminRoute', () => {
     );
 
     expect(screen.getByText('Secret Admin Panel')).toBeInTheDocument();
+  });
+
+  it('redirects authenticated users without DOB verification to /verify-dob', () => {
+    renderWithAuth(
+      {
+        isLoading: false,
+        isAuthenticated: true,
+        isDobVerified: false,
+        isAdmin: false,
+        isSuspended: false,
+        signOut: vi.fn(),
+        isSigningOut: false,
+      },
+      '/protected'
+    );
+
+    expect(screen.getByText('Verify DOB Screen')).toBeInTheDocument();
+    expect(screen.queryByText('Protected Student Content')).not.toBeInTheDocument();
   });
 });

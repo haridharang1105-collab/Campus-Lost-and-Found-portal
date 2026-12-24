@@ -72,13 +72,13 @@ $$;
 alter table public.allowed_domains enable row level security;
 
 revoke all on table public.allowed_domains from public, anon, authenticated;
-grant select on table public.allowed_domains to anon, authenticated, supabase_auth_admin, service_role;
+grant select on table public.allowed_domains to authenticated, supabase_auth_admin, service_role;
 
 drop policy if exists "allowed_domains_select_authenticated" on public.allowed_domains;
 create policy "allowed_domains_select_authenticated"
   on public.allowed_domains
   for select
-  to authenticated, anon
+  to authenticated
   using (is_active = true);
 
 -- Seed the approved college email domain without overwriting future admin changes on re-run
@@ -240,7 +240,7 @@ $$;
 revoke all on function public.is_active_college_user() from public, anon;
 grant execute on function public.is_active_college_user() to authenticated;
 
--- 6. Prevent clients from mutating role, status, email, id, or created_at
+-- 6. Prevent clients from mutating role, status, email, avatar_url, id, or created_at
 -- SECURITY INVOKER so current_user reflects the true caller ('authenticated', 'anon',
 -- 'service_role', or 'postgres' including SECURITY DEFINER auth.users sync triggers).
 create or replace function public.protect_privileged_profile_columns()
@@ -255,6 +255,7 @@ begin
 
   if new.id is distinct from old.id
      or new.email is distinct from old.email
+     or new.avatar_url is distinct from old.avatar_url
      or new.role is distinct from old.role
      or new.status is distinct from old.status
      or new.created_at is distinct from old.created_at then

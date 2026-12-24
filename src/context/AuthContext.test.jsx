@@ -33,6 +33,7 @@ describe('AuthContext authentication flows', () => {
       full_name: 'Priya Dharshini',
       role: 'student',
       status: 'active',
+      dob_verified_at: '2026-12-01T10:05:00Z',
       created_at: '2026-12-01T10:00:00Z',
     };
 
@@ -91,6 +92,7 @@ describe('AuthContext authentication flows', () => {
       full_name: 'Karthik R',
       role: 'student',
       status: 'active',
+      dob_verified_at: '2026-12-01T10:05:00Z',
       created_at: '2026-12-01T10:00:00Z',
     };
 
@@ -151,5 +153,174 @@ describe('AuthContext authentication flows', () => {
     await waitFor(() => {
       expect(screen.getByText(/Sign-in cancelled/i)).toBeInTheDocument();
     });
+  });
+
+  it('deduplicates initial session hydration without duplicate getMyProfile requests', async () => {
+    let authListener = null;
+    const studentSession = {
+      access_token: 'same-token-123',
+      user: {
+        id: 'u-1',
+        email: '24ugcca00112@drngpasc.ac.in',
+        email_confirmed_at: '2026-12-01T10:00:00Z',
+        app_metadata: { provider: 'google', providers: ['google'] },
+      },
+    };
+    const studentProfile = {
+      id: 'u-1',
+      email: '24ugcca00112@drngpasc.ac.in',
+      full_name: 'Dedup Student',
+      role: 'student',
+      status: 'active',
+      dob_verified_at: '2026-12-01T10:05:00Z',
+      created_at: '2026-12-01T10:00:00Z',
+    };
+
+    const getMyProfile = vi.fn().mockResolvedValue(studentProfile);
+    const mockAuthService = createMockAuthService({
+      getSession: vi.fn().mockResolvedValue(studentSession),
+      onAuthStateChange: vi.fn((cb) => {
+        authListener = cb;
+        return () => {};
+      }),
+      getMyProfile,
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <AuthProvider authService={mockAuthService} config={baseConfig}>
+          <AppRoutes />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Welcome, Dedup Student/i)).toBeInTheDocument();
+    });
+
+    // Simulate Supabase firing INITIAL_SESSION and SIGNED_IN for the already-hydrated token
+    authListener('INITIAL_SESSION', studentSession);
+    authListener('SIGNED_IN', studentSession);
+
+    expect(getMyProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects non-Google app_metadata provider even if user_metadata spoofs google', async () => {
+    const spoofedSession = {
+      access_token: 'tok-bad',
+      user: {
+        id: 'u-bad-provider',
+        email: '24ugcca00112@drngpasc.ac.in',
+        email_confirmed_at: '2026-12-01T10:00:00Z',
+        app_metadata: { provider: 'email', providers: ['email'] },
+        user_metadata: { provider: 'google', role: 'admin', email_verified: true },
+      },
+    };
+    const mockAuthService = createMockAuthService({
+      getSession: vi.fn().mockResolvedValue(spoofedSession),
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <AuthProvider authService={mockAuthService} config={baseConfig}>
+          <AppRoutes />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(mockAuthService.signOut).toHaveBeenCalledTimes(1);
+    });
+    expect(mockAuthService.getMyProfile).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Verified Google login required/i)).toBeInTheDocument();
+  });
+
+  it('rejects explicitly unconfirmed email and revoked/missing backend profiles safely', async () => {
+    const unconfirmedSession = {
+      access_token: 'tok-unconf',
+      user: {
+        id: 'u-unconf',
+        email: '24ugcca00112@drngpasc.ac.in',
+        email_confirmed_at: null,
+        app_metadata: { provider: 'google', providers: ['google'] },
+      },
+    };
+    const unconfirmedService = createMockAuthService({
+      getSession: vi.fn().mockResolvedValue(unconfirmedSession),
+    });
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <AuthProvider authService={unconfirmedService} config={baseConfig}>
+          <AppRoutes />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(unconfirmedService.signOut).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByText(/Verified Google login required/i)).toBeInTheDocument();
+    unmount();
+
+    const revokedSession = {
+      access_token: 'tok-revoked',
+      user: {
+        id: 'u-revoked',
+        email: '24ugcca00112@drngpasc.ac.in',
+        email_confirmed_at: '2026-12-01T10:00:00Z',
+        app_metadata: { provider: 'google', providers: ['google'] },
+      },
+    };
+    const revokedService = createMockAuthService({
+      getSession: vi.fn().mockResolvedValue(revokedSession),
+      getMyProfile: vi.fn().mockResolvedValue(null),
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <AuthProvider authService={revokedService} config={baseConfig}>
+          <AppRoutes />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(revokedService.signOut).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByText(/Profile verification failed/i)).toBeInTheDocument();
+  });
+
+  it('blocks suspended users behind the Account Suspended notice', async () => {
+    const suspendedSession = {
+      access_token: 'tok-susp',
+      user: {
+        id: 'u-susp',
+        email: '24ugcca00112@drngpasc.ac.in',
+        email_confirmed_at: '2026-12-01T10:00:00Z',
+        app_metadata: { provider: 'google', providers: ['google'] },
+      },
+    };
+    const suspendedService = createMockAuthService({
+      getSession: vi.fn().mockResolvedValue(suspendedSession),
+      getMyProfile: vi.fn().mockResolvedValue({
+        id: 'u-susp',
+        email: '24ugcca00112@drngpasc.ac.in',
+        full_name: 'Suspended Student',
+        role: 'student',
+        status: 'suspended',
+      }),
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <AuthProvider authService={suspendedService} config={baseConfig}>
+          <AppRoutes />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText(/Account Suspended/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Student Dashboard Placeholder/i)).not.toBeInTheDocument();
   });
 });
